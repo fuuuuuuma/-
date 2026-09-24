@@ -1,0 +1,1250 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>送るタブ YouTube プレビュー</title>
+<style>
+  body { margin: 0; min-height: 100vh; background: #121212; font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", "Segoe UI", sans-serif; display: flex; justify-content: center; padding: 24px 16px; box-sizing: border-box; }
+  .panel { width: 340px; max-width: 100%; background: #232323; border: 1px solid #3a3a3a; border-radius: 6px; overflow: hidden; align-self: flex-start; }
+  .tabs { display: flex; background: #1b1b1b; border-bottom: 1px solid #333; }
+  .tab { padding: 8px 14px; color: #8d8d8d; font-size: 12px; }
+  .tab.active { color: #fff; border-bottom: 2px solid #2d6ee0; }
+  .body { padding: 4px 14px 14px; }
+  .note { color: #777; font-size: 11px; text-align: center; padding: 8px; border-top: 1px solid #2f2f2f; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="tabs"><div class="tab">カット</div><div class="tab">SRT</div><div class="tab active">送る</div></div>
+  <div class="body"><div id="send-youtube"></div></div>
+  <div class="note">プレビュー: Google/YouTube は模擬です（実際には送信されません）</div>
+</div>
+<script>
+(function () {
+  var defs = {"./youtube-oauth": function (module, exports, require) {
+"use strict";
+
+// Google OAuth 2.0「テレビと入力が限られたデバイス」フロー。
+// UXP パネルはローカルHTTPサーバーを立てられないため、ループバック型ではなく
+// デバイスコード型を使う（ユーザーはブラウザで google.com/device にコードを入力する）。
+
+const DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+// youtube.upload はデバイスフローで許可されていないため、アップロードも可能な youtube スコープを使う
+const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube";
+
+class OAuthError extends Error {
+  constructor(code, message) {
+    super(message || code);
+    this.name = "OAuthError";
+    this.code = code;
+  }
+}
+
+function formEncode(params) {
+  return Object.keys(params)
+    .filter((k) => params[k] !== undefined && params[k] !== null)
+    .map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(params[k]))
+    .join("&");
+}
+
+async function postForm(fetchImpl, url, params) {
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: formEncode(params),
+  });
+  let body = {};
+  try {
+    body = await res.json();
+  } catch (e) {
+    body = {};
+  }
+  return { status: res.status, ok: res.ok, body };
+}
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * デバイスコードを発行する。
+ * 戻り値の userCode / verificationUrl をユーザーに表示する。
+ */
+async function requestDeviceCode({ fetch: fetchImpl, clientId, scope = YOUTUBE_SCOPE }) {
+  const { ok, body } = await postForm(fetchImpl, DEVICE_CODE_URL, {
+    client_id: clientId,
+    scope,
+  });
+  if (!ok) {
+    throw new OAuthError(body.error || "device_code_failed", body.error_description);
+  }
+  return {
+    deviceCode: body.device_code,
+    userCode: body.user_code,
+    verificationUrl: body.verification_url || body.verification_uri,
+    expiresIn: body.expires_in,
+    interval: body.interval || 5,
+  };
+}
+
+/**
+ * ユーザーがブラウザで許可するまでトークンエンドポイントをポーリングする。
+ * signal.aborted が true になったら "cancelled" で中断する。
+ */
+async function pollForToken({
+  fetch: fetchImpl,
+  clientId,
+  clientSecret,
+  deviceCode,
+  interval = 5,
+  expiresIn = 1800,
+  now = () => Date.now(),
+  sleep = defaultSleep,
+  signal,
+}) {
+  const deadline = now() + expiresIn * 1000;
+  let waitSec = interval;
+  while (now() < deadline) {
+    await sleep(waitSec * 1000);
+    if (signal && signal.aborted) throw new OAuthError("cancelled", "認証をキャンセルしました");
+    const { ok, body } = await postForm(fetchImpl, TOKEN_URL, {
+      client_id: clientId,
+      client_secret: clientSecret,
+      device_code: deviceCode,
+      grant_type: DEVICE_GRANT_TYPE,
+    });
+    if (ok) return normalizeToken(body, now());
+    switch (body.error) {
+      case "authorization_pending":
+        continue;
+      case "slow_down":
+        waitSec += 5;
+        continue;
+      case "access_denied":
+        throw new OAuthError("access_denied", "Googleの画面で許可されませんでした");
+      case "expired_token":
+        throw new OAuthError("expired_token", "コードの有効期限が切れました。もう一度やり直してください");
+      default:
+        throw new OAuthError(body.error || "token_failed", body.error_description);
+    }
+  }
+  throw new OAuthError("expired_token", "コードの有効期限が切れました。もう一度やり直してください");
+}
+
+async function refreshAccessToken({ fetch: fetchImpl, clientId, clientSecret, refreshToken, now = () => Date.now() }) {
+  const { ok, body } = await postForm(fetchImpl, TOKEN_URL, {
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: refreshToken,
+    grant_type: "refresh_token",
+  });
+  if (!ok) {
+    // invalid_grant = 取り消し済み / 期限切れ（テスト公開中のプロジェクトは7日で失効）
+    throw new OAuthError(body.error || "refresh_failed", body.error_description);
+  }
+  const token = normalizeToken(body, now());
+  // リフレッシュ時は refresh_token が返らないことがあるので引き継ぐ
+  if (!token.refreshToken) token.refreshToken = refreshToken;
+  return token;
+}
+
+function normalizeToken(body, issuedAt) {
+  return {
+    accessToken: body.access_token,
+    refreshToken: body.refresh_token,
+    // 期限ぎりぎりで失効しないよう60秒早めに期限切れ扱いにする
+    expiresAt: issuedAt + Math.max(0, (body.expires_in || 3600) - 60) * 1000,
+    scope: body.scope,
+  };
+}
+
+module.exports = {
+  DEVICE_CODE_URL,
+  TOKEN_URL,
+  YOUTUBE_SCOPE,
+  OAuthError,
+  requestDeviceCode,
+  pollForToken,
+  refreshAccessToken,
+};
+
+},
+"./youtube-accounts": function (module, exports, require) {
+"use strict";
+
+// 連携済みYouTubeアカウント（チャンネル）の保存と、アクセストークンの取得。
+// アカウント一覧と選択中のIDは通常ストレージ、リフレッシュトークンはセキュアストレージに保存する。
+
+const { refreshAccessToken, OAuthError } = require("./youtube-oauth");
+
+const CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
+const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+const KEY_ACCOUNTS = "cutsrt.youtube.accounts";
+const KEY_SELECTED = "cutsrt.youtube.selected";
+const tokenKey = (channelId) => "cutsrt.youtube.token." + channelId;
+
+class AccountStore {
+  /**
+   * @param {object} deps
+   * @param {Function} deps.fetch
+   * @param {{get,set,remove}} deps.storage       アカウント一覧など（非機密）
+   * @param {{get,set,remove}} deps.secureStorage リフレッシュトークン
+   * @param {{clientId:string, clientSecret:string}} deps.client
+   */
+  constructor({ fetch, storage, secureStorage, client, now = () => Date.now() }) {
+    this.fetch = fetch;
+    this.storage = storage;
+    this.secureStorage = secureStorage;
+    this.client = client;
+    this.now = now;
+  }
+
+  async list() {
+    const raw = await this.storage.get(KEY_ACCOUNTS);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async getSelectedId() {
+    const accounts = await this.list();
+    const selected = await this.storage.get(KEY_SELECTED);
+    if (selected && accounts.some((a) => a.channelId === selected)) return selected;
+    return accounts.length ? accounts[0].channelId : null;
+  }
+
+  async select(channelId) {
+    const accounts = await this.list();
+    if (!accounts.some((a) => a.channelId === channelId)) {
+      throw new Error("未登録のアカウントです: " + channelId);
+    }
+    await this.storage.set(KEY_SELECTED, channelId);
+  }
+
+  /** デバイスフローで得たトークンからチャンネル情報を取得して登録し、選択状態にする */
+  async addFromToken(token) {
+    const channel = await this.fetchMyChannel(token.accessToken);
+    const account = {
+      channelId: channel.id,
+      title: channel.snippet.title,
+      thumbnailUrl: pickThumbnail(channel.snippet.thumbnails),
+      addedAt: new Date(this.now()).toISOString(),
+    };
+    const accounts = (await this.list()).filter((a) => a.channelId !== account.channelId);
+    accounts.push(account);
+    await this.storage.set(KEY_ACCOUNTS, JSON.stringify(accounts));
+    await this.secureStorage.set(tokenKey(account.channelId), JSON.stringify(token));
+    await this.storage.set(KEY_SELECTED, account.channelId);
+    return account;
+  }
+
+  async remove(channelId) {
+    const saved = await this.readToken(channelId);
+    if (saved && saved.refreshToken) {
+      // 取り消しに失敗してもローカルからは消す
+      try {
+        await this.fetch(REVOKE_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: "token=" + encodeURIComponent(saved.refreshToken),
+        });
+      } catch (e) {
+        /* オフライン等は無視 */
+      }
+    }
+    const accounts = (await this.list()).filter((a) => a.channelId !== channelId);
+    await this.storage.set(KEY_ACCOUNTS, JSON.stringify(accounts));
+    await this.secureStorage.remove(tokenKey(channelId));
+    if ((await this.storage.get(KEY_SELECTED)) === channelId) {
+      if (accounts.length) await this.storage.set(KEY_SELECTED, accounts[0].channelId);
+      else await this.storage.remove(KEY_SELECTED);
+    }
+  }
+
+  async readToken(channelId) {
+    const raw = await this.secureStorage.get(tokenKey(channelId));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** 有効なアクセストークンを返す（期限切れなら自動で更新して保存） */
+  async getAccessToken(channelId, { forceRefresh = false } = {}) {
+    const saved = await this.readToken(channelId);
+    if (!saved) throw new OAuthError("not_connected", "このアカウントは再ログインが必要です");
+    if (!forceRefresh && saved.accessToken && saved.expiresAt > this.now()) {
+      return saved.accessToken;
+    }
+    if (!saved.refreshToken) throw new OAuthError("not_connected", "このアカウントは再ログインが必要です");
+    let fresh;
+    try {
+      fresh = await refreshAccessToken({
+        fetch: this.fetch,
+        clientId: this.client.clientId,
+        clientSecret: this.client.clientSecret,
+        refreshToken: saved.refreshToken,
+        now: this.now,
+      });
+    } catch (e) {
+      if (e.code === "invalid_grant") {
+        throw new OAuthError("reauth_required", "ログインの有効期限が切れました。アカウントを追加し直してください");
+      }
+      throw e;
+    }
+    await this.secureStorage.set(tokenKey(channelId), JSON.stringify(fresh));
+    return fresh.accessToken;
+  }
+
+  async fetchMyChannel(accessToken) {
+    const res = await this.fetch(CHANNELS_URL, {
+      headers: { Authorization: "Bearer " + accessToken },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = body.error && body.error.message;
+      throw new Error("チャンネル情報を取得できませんでした" + (msg ? ": " + msg : ""));
+    }
+    if (!body.items || !body.items.length) {
+      throw new Error("このGoogleアカウントにはYouTubeチャンネルがありません");
+    }
+    return body.items[0];
+  }
+}
+
+function pickThumbnail(thumbnails) {
+  if (!thumbnails) return "";
+  const t = thumbnails.default || thumbnails.medium || thumbnails.high;
+  return t ? t.url : "";
+}
+
+module.exports = { AccountStore, KEY_ACCOUNTS, KEY_SELECTED, tokenKey };
+
+},
+"./youtube-uploader": function (module, exports, require) {
+"use strict";
+
+// YouTube Data API v3 の再開可能アップロードで「限定公開」動画を作り、共有リンクを返す。
+// 通信が切れてもサーバー側の受信済み位置から再開する。
+
+const UPLOAD_URL =
+  "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers=false";
+const CHUNK_UNIT = 256 * 1024; // チャンクサイズは 256KiB の倍数である必要がある
+const DEFAULT_CHUNK_SIZE = 32 * CHUNK_UNIT; // 8MiB
+const RETRYABLE_STATUS = [500, 502, 503, 504];
+
+class UploadError extends Error {
+  constructor(code, message, status) {
+    super(message || code);
+    this.name = "UploadError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// YouTube はタイトル・説明の < > を拒否するので全角に置き換える
+function sanitizeText(text) {
+  return String(text || "").replace(/</g, "＜").replace(/>/g, "＞");
+}
+
+function truncateChars(text, max) {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max).join("") : text;
+}
+
+function buildMetadata({ title, description, fileName, categoryId = "22", madeForKids = false }) {
+  const fallback = String(fileName || "動画").replace(/\.[^.]+$/, "");
+  const cleanTitle = truncateChars(sanitizeText(title).trim() || sanitizeText(fallback), 100);
+  return {
+    snippet: {
+      title: cleanTitle,
+      description: truncateChars(sanitizeText(description), 4500),
+      categoryId,
+    },
+    status: {
+      privacyStatus: "unlisted",
+      selfDeclaredMadeForKids: madeForKids,
+    },
+  };
+}
+
+function parseRangeEnd(rangeHeader) {
+  // 例: "bytes=0-8388607" → 8388607
+  const m = /bytes=\d+-(\d+)/.exec(rangeHeader || "");
+  return m ? parseInt(m[1], 10) : -1;
+}
+
+async function readJson(res) {
+  try {
+    return await res.json();
+  } catch (e) {
+    return {};
+  }
+}
+
+function apiError(status, body) {
+  const err = (body && body.error) || {};
+  const reason = err.errors && err.errors[0] && err.errors[0].reason;
+  const friendly = {
+    quotaExceeded: "本日のAPI利用上限に達しました。明日もう一度お試しください",
+    uploadLimitExceeded: "このチャンネルの1日のアップロード上限に達しました",
+    youtubeSignupRequired: "このGoogleアカウントにはYouTubeチャンネルがありません",
+    forbidden: "このアカウントではアップロードが許可されていません",
+    invalidTitle: "タイトルが不正です",
+    invalidDescription: "説明文が不正です",
+  }[reason];
+  return new UploadError(reason || "http_" + status, friendly || err.message || "アップロードに失敗しました (HTTP " + status + ")", status);
+}
+
+/**
+ * @param {object} opts
+ * @param {Function} opts.fetch
+ * @param {(forceRefresh:boolean)=>Promise<string>} opts.getAccessToken
+ * @param {{name:string,size:number,mimeType?:string,readChunk:(start:number,end:number)=>Promise<ArrayBuffer|Uint8Array>}} opts.file
+ * @param {{title?:string,description?:string}} [opts.metadata]
+ * @param {(p:{sent:number,total:number,ratio:number})=>void} [opts.onProgress]
+ * @param {{aborted:boolean}} [opts.signal]
+ */
+async function uploadUnlisted({
+  fetch: fetchImpl,
+  getAccessToken,
+  file,
+  metadata = {},
+  chunkSize = DEFAULT_CHUNK_SIZE,
+  onProgress = () => {},
+  signal,
+  sleep = defaultSleep,
+  maxRetries = 6,
+}) {
+  if (!file || !file.size) throw new UploadError("empty_file", "アップロードする動画ファイルが見つからないか、空です");
+  if (chunkSize % CHUNK_UNIT !== 0) throw new UploadError("bad_chunk", "chunkSize は 256KiB の倍数にしてください");
+
+  const total = file.size;
+  const mimeType = file.mimeType || guessMimeType(file.name);
+  let accessToken = await getAccessToken(false);
+
+  const checkAbort = () => {
+    if (signal && signal.aborted) throw new UploadError("cancelled", "アップロードを中止しました");
+  };
+
+  // 1) アップロードセッションを開始
+  const body = JSON.stringify(buildMetadata({ ...metadata, fileName: file.name }));
+  const startSession = () =>
+    fetchImpl(UPLOAD_URL, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + accessToken,
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Length": String(total),
+        "X-Upload-Content-Type": mimeType,
+      },
+      body,
+    });
+  let res = await startSession();
+  if (res.status === 401) {
+    accessToken = await getAccessToken(true);
+    res = await startSession();
+  }
+  if (!res.ok) throw apiError(res.status, await readJson(res));
+  const sessionUrl = res.headers.get("Location") || res.headers.get("location");
+  if (!sessionUrl) throw new UploadError("no_session", "アップロードセッションを開始できませんでした");
+
+  // 2) チャンクを順に送る
+  let offset = 0;
+  let retries = 0;
+  let authRetried = false;
+  onProgress({ sent: 0, total, ratio: 0 });
+
+  const handleProgressResponse = (r) => {
+    // 308 = 途中まで受信済み。Range ヘッダーが無ければ何も受け取っていない
+    offset = parseRangeEnd(r.headers.get("Range") || r.headers.get("range")) + 1;
+    onProgress({ sent: offset, total, ratio: offset / total });
+  };
+
+  const queryStatus = async () => {
+    const r = await fetchImpl(sessionUrl, {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + accessToken, "Content-Range": "bytes */" + total },
+    });
+    return r;
+  };
+
+  while (true) {
+    checkAbort();
+    const end = Math.min(offset + chunkSize, total);
+    // ファイルの読み込みエラーは通信エラーと違って再試行しても直らないので、そのまま投げる
+    const chunk = offset < total ? await file.readChunk(offset, end) : null;
+    let r;
+    try {
+      if (!chunk) {
+        r = await queryStatus();
+      } else {
+        r = await fetchImpl(sessionUrl, {
+          method: "PUT",
+          headers: {
+            Authorization: "Bearer " + accessToken,
+            "Content-Type": mimeType,
+            "Content-Range": "bytes " + offset + "-" + (end - 1) + "/" + total,
+          },
+          body: chunk,
+        });
+      }
+    } catch (networkError) {
+      r = null; // 通信エラーはリトライ扱い
+    }
+
+    if (r && (r.status === 200 || r.status === 201)) {
+      const video = await readJson(r);
+      onProgress({ sent: total, total, ratio: 1 });
+      return toResult(video);
+    }
+    if (r && r.status === 308) {
+      retries = 0;
+      authRetried = false;
+      handleProgressResponse(r);
+      continue;
+    }
+    if (r && r.status === 401 && !authRetried) {
+      // 長時間のアップロード中にアクセストークンが切れた
+      authRetried = true;
+      accessToken = await getAccessToken(true);
+      continue;
+    }
+    if (r && (r.status === 404 || r.status === 410)) {
+      throw new UploadError("session_expired", "アップロードセッションが期限切れになりました。もう一度お試しください", r.status);
+    }
+    if (r && RETRYABLE_STATUS.indexOf(r.status) === -1) {
+      throw apiError(r.status, await readJson(r));
+    }
+
+    // 5xx か通信エラー: 待ってからサーバーの受信済み位置を問い合わせて再開
+    retries += 1;
+    if (retries > maxRetries) {
+      throw new UploadError("network", "通信が不安定なためアップロードできませんでした", r ? r.status : 0);
+    }
+    await sleep(Math.min(64, Math.pow(2, retries - 1)) * 1000);
+    checkAbort();
+    try {
+      const s = await queryStatus();
+      if (s.status === 200 || s.status === 201) {
+        const video = await readJson(s);
+        onProgress({ sent: total, total, ratio: 1 });
+        return toResult(video);
+      }
+      if (s.status === 308) handleProgressResponse(s);
+    } catch (e) {
+      /* 次のループでもう一度 */
+    }
+  }
+}
+
+function toResult(video) {
+  const id = video && video.id;
+  if (!id) throw new UploadError("no_video_id", "アップロードは完了しましたが動画IDを取得できませんでした");
+  const privacyStatus = (video.status && video.status.privacyStatus) || "unknown";
+  const result = {
+    videoId: id,
+    url: "https://youtu.be/" + id,
+    watchUrl: "https://www.youtube.com/watch?v=" + id,
+    studioUrl: "https://studio.youtube.com/video/" + id + "/edit",
+    title: video.snippet && video.snippet.title,
+    privacyStatus,
+  };
+  if (privacyStatus !== "unlisted") {
+    result.warning =
+      "限定公開ではなく「" + privacyStatus + "」になりました。Google Cloud プロジェクトが YouTube API の審査を通過していない可能性があります（導入ガイド参照）";
+  }
+  return result;
+}
+
+function guessMimeType(name) {
+  const ext = String(name || "").toLowerCase().split(".").pop();
+  return (
+    {
+      mp4: "video/mp4",
+      m4v: "video/x-m4v",
+      mov: "video/quicktime",
+      webm: "video/webm",
+      mkv: "video/x-matroska",
+      avi: "video/x-msvideo",
+      mxf: "application/mxf",
+    }[ext] || "video/*"
+  );
+}
+
+module.exports = {
+  UPLOAD_URL,
+  CHUNK_UNIT,
+  DEFAULT_CHUNK_SIZE,
+  UploadError,
+  buildMetadata,
+  uploadUnlisted,
+  guessMimeType,
+};
+
+},
+"./send-tab-youtube": function (module, exports, require) {
+"use strict";
+
+// Cut&SRT「送る」タブに差し込む YouTube 限定公開アップロード欄。
+//
+//   const { mountYouTubeSend } = require("./cut-srt-youtube/src/send-tab-youtube");
+//   mountYouTubeSend(document.querySelector("#send-youtube"), {
+//     getVideoFile: async () => lastExportPath,       // 書き出し済み動画のパス（無ければファイル選択を出す）
+//     getDefaultTitle: async () => activeSequenceName, // タイトル初期値
+//     onUploaded: (result) => { ... result.url ... },  // 例: Slack送信文にリンクを差し込む
+//   });
+
+const { requestDeviceCode, pollForToken } = require("./youtube-oauth");
+const { AccountStore } = require("./youtube-accounts");
+const { uploadUnlisted } = require("./youtube-uploader");
+
+const KEY_CLIENT = "cutsrt.youtube.client";
+const KEY_HISTORY = "cutsrt.youtube.history";
+const HISTORY_LIMIT = 5;
+
+function defaultAdapters() {
+  return require("./uxp-adapters");
+}
+
+function formatBytes(n) {
+  if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + "GB";
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + "MB";
+  return Math.max(1, Math.round(n / 1024)) + "KB";
+}
+
+function escapeHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// UXP の CSS 対応範囲に合わせて gap や details は使わない
+const STYLES = `
+.ytsend [hidden] { display: none !important; }
+.ytsend { font-size: 12px; color: #e8e8e8; padding: 10px 0; }
+.ytsend-head { display: flex; align-items: center; margin-bottom: 10px; }
+.ytsend-logo { width: 18px; height: 12px; border-radius: 3px; background: #ff0033; margin-right: 8px; position: relative; }
+.ytsend-logo::after { content: ""; position: absolute; left: 7px; top: 3px; border-left: 5px solid #fff; border-top: 3px solid transparent; border-bottom: 3px solid transparent; }
+.ytsend-title { font-weight: 700; font-size: 13px; flex: 1; }
+.ytsend-label { display: block; margin: 0 0 10px; color: #b8b8b8; }
+.ytsend-row { display: flex; align-items: center; margin-top: 4px; }
+.ytsend-row > * { margin-right: 6px; }
+.ytsend-row > *:last-child { margin-right: 0; }
+.ytsend-row-between { justify-content: space-between; }
+.ytsend-input, .ytsend-select { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 5px 7px; color: #f0f0f0; background: #1e1e1e; border: 1px solid #4a4a4a; border-radius: 4px; font-size: 12px; }
+.ytsend-row .ytsend-input, .ytsend-row .ytsend-select { margin-top: 0; }
+.ytsend-btn { padding: 5px 10px; color: #f0f0f0; background: #3a3a3a; border: 1px solid #555; border-radius: 4px; font-size: 12px; white-space: nowrap; }
+.ytsend-btn:hover { background: #474747; }
+.ytsend-btn[disabled] { opacity: 0.45; }
+.ytsend-btn-primary { background: #2d6ee0; border-color: #2d6ee0; }
+.ytsend-btn-quiet { background: transparent; }
+.ytsend-btn-upload { display: block; width: 100%; padding: 10px; font-size: 13px; font-weight: 700; background: #d8002b; border-color: #d8002b; border-radius: 6px; color: #fff; }
+.ytsend-btn-upload:hover { background: #ee0a38; }
+.ytsend-link-btn { background: none; border: none; color: #8ab4ff; font-size: 12px; padding: 2px 4px; }
+.ytsend-settings, .ytsend-connect, .ytsend-result, .ytsend-history { margin: 0 0 10px; padding: 10px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; }
+.ytsend-result { margin-top: 10px; border-color: rgba(60, 200, 120, 0.5); }
+.ytsend-result-label { color: #6fdc9b; font-weight: 700; margin-bottom: 6px; }
+.ytsend-url { font-family: Menlo, Consolas, monospace; }
+.ytsend-step { margin: 4px 0; }
+.ytsend-step-no { display: inline-block; width: 16px; height: 16px; line-height: 16px; margin-right: 6px; text-align: center; border-radius: 8px; background: #2d6ee0; color: #fff; font-size: 10px; font-weight: 700; }
+.ytsend-code { margin: 6px 0 8px 22px; font-family: Menlo, Consolas, monospace; font-size: 20px; font-weight: 700; letter-spacing: 2px; color: #fff; }
+.ytsend-progress { margin-top: 10px; }
+.ytsend-bar { height: 6px; background: #333; border-radius: 3px; overflow: hidden; }
+.ytsend-bar-fill { height: 6px; width: 0; background: #ff3355; }
+.ytsend-note { color: #a8a8a8; margin: 4px 0; }
+.ytsend-warn { color: #ffc861; margin: 6px 0 0; }
+.ytsend-error { color: #ff7b7b; margin: 8px 0 0; }
+.ytsend-history { margin-top: 10px; }
+.ytsend-history-head { color: #b8b8b8; margin-bottom: 4px; }
+.ytsend-history-item { display: flex; justify-content: space-between; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.06); cursor: pointer; }
+.ytsend-history-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px; }
+.ytsend-history-url { color: #8ab4ff; font-family: Menlo, Consolas, monospace; white-space: nowrap; }
+`;
+
+function injectStyles(doc) {
+  if (!doc || doc.getElementById("ytsend-styles")) return;
+  const style = doc.createElement("style");
+  style.id = "ytsend-styles";
+  style.textContent = STYLES;
+  (doc.head || doc.body || doc.documentElement).appendChild(style);
+}
+
+const TEMPLATE = `
+<div class="ytsend">
+  <div class="ytsend-head">
+    <span class="ytsend-logo" aria-hidden="true"></span>
+    <span class="ytsend-title">YouTube 限定公開</span>
+    <button type="button" class="ytsend-link-btn" data-ref="settingsToggle">設定</button>
+  </div>
+
+  <div class="ytsend-settings" data-ref="settings" hidden>
+    <p class="ytsend-note">Google Cloud の OAuth クライアント（種類:「テレビと入力が限られたデバイス」）を入力します。配布パッケージに youtube-client.json が同梱されていれば不要です。</p>
+    <label class="ytsend-label">クライアントID<input class="ytsend-input" data-ref="clientId" type="text" spellcheck="false"></label>
+    <label class="ytsend-label">クライアントシークレット<input class="ytsend-input" data-ref="clientSecret" type="password" spellcheck="false"></label>
+    <div class="ytsend-row"><button type="button" class="ytsend-btn" data-ref="saveClient">保存</button></div>
+  </div>
+
+  <div class="ytsend-account">
+    <label class="ytsend-label">アップロード先アカウント
+      <div class="ytsend-row">
+        <select class="ytsend-select" data-ref="accountSelect"></select>
+        <button type="button" class="ytsend-btn" data-ref="addAccount">＋ 追加</button>
+        <button type="button" class="ytsend-btn ytsend-btn-quiet" data-ref="removeAccount" title="選択中のアカウントの連携を解除">解除</button>
+      </div>
+    </label>
+  </div>
+
+  <div class="ytsend-connect" data-ref="connect" hidden>
+    <div class="ytsend-step"><span class="ytsend-step-no">1</span>ブラウザでGoogleのページが開きます（開かなければ「Googleを開く」）</div>
+    <div class="ytsend-step"><span class="ytsend-step-no">2</span>このコードを入力（コピー済み）</div>
+    <div class="ytsend-code" data-ref="userCode">----</div>
+    <div class="ytsend-step"><span class="ytsend-step-no">3</span>アップロードしたいチャンネルを選んで「許可」</div>
+    <div class="ytsend-row">
+      <button type="button" class="ytsend-btn ytsend-btn-primary" data-ref="openVerify">Googleを開く</button>
+      <button type="button" class="ytsend-btn" data-ref="copyCode">コードをコピー</button>
+      <button type="button" class="ytsend-btn ytsend-btn-quiet" data-ref="cancelConnect">キャンセル</button>
+    </div>
+    <p class="ytsend-note" data-ref="connectStatus">許可されるのを待っています…</p>
+  </div>
+
+  <label class="ytsend-label">タイトル（空欄なら自動）<input class="ytsend-input" data-ref="title" type="text"></label>
+
+  <button type="button" class="ytsend-btn ytsend-btn-upload" data-ref="upload">YouTubeに限定公開でアップロード</button>
+
+  <div class="ytsend-progress" data-ref="progressBox" hidden>
+    <div class="ytsend-bar"><div class="ytsend-bar-fill" data-ref="progressFill"></div></div>
+    <div class="ytsend-row ytsend-row-between">
+      <span class="ytsend-note" data-ref="progressText">準備中…</span>
+      <button type="button" class="ytsend-link-btn" data-ref="cancelUpload">中止</button>
+    </div>
+  </div>
+
+  <div class="ytsend-result" data-ref="result" hidden>
+    <div class="ytsend-result-label" data-ref="resultLabel">リンクを発行しました（コピー済み）</div>
+    <div class="ytsend-row">
+      <input class="ytsend-input ytsend-url" data-ref="resultUrl" type="text" readonly>
+      <button type="button" class="ytsend-btn" data-ref="copyUrl">コピー</button>
+      <button type="button" class="ytsend-btn" data-ref="openUrl">開く</button>
+    </div>
+    <p class="ytsend-warn" data-ref="resultWarn" hidden></p>
+  </div>
+
+  <p class="ytsend-error" data-ref="error" hidden></p>
+
+  <div class="ytsend-history" data-ref="historyBox" hidden>
+    <div class="ytsend-history-head">最近のアップロード（クリックでリンクをコピー）</div>
+    <div data-ref="historyList"></div>
+  </div>
+</div>`;
+
+/**
+ * @param {HTMLElement} container
+ * @param {object} [options]
+ * @param {() => Promise<string|object|null>} [options.getVideoFile] 書き出し済み動画のパス、または {name,size,readChunk}
+ * @param {() => Promise<string>} [options.getDefaultTitle]
+ * @param {(result:object) => void} [options.onUploaded]
+ * @param {{clientId:string, clientSecret:string}} [options.client] 指定があれば同梱設定より優先
+ * @param {object} [options.adapters] テスト用に UXP アダプターを差し替える
+ * @param {Function} [options.fetch]
+ */
+function mountYouTubeSend(container, options = {}) {
+  const adapters = options.adapters || defaultAdapters();
+  const fetchImpl = options.fetch || ((...args) => fetch(...args));
+  if (options.injectStyles !== false) injectStyles(container.ownerDocument);
+  container.innerHTML = TEMPLATE;
+  const ref = {};
+  container.querySelectorAll("[data-ref]").forEach((el) => {
+    ref[el.getAttribute("data-ref")] = el;
+  });
+
+  let client = null;
+  let store = null;
+  let connectAbort = null;
+  let uploadAbort = null;
+  let verificationUrl = "";
+  let busy = false;
+
+  const show = (el, visible) => {
+    if (visible) el.removeAttribute("hidden");
+    else el.setAttribute("hidden", "");
+  };
+  const setError = (msg) => {
+    ref.error.textContent = msg || "";
+    show(ref.error, !!msg);
+  };
+
+  async function resolveClient() {
+    if (options.client && options.client.clientId) return options.client;
+    const saved = await adapters.localStorageAdapter.get(KEY_CLIENT);
+    if (saved) {
+      try {
+        const c = JSON.parse(saved);
+        if (c.clientId) return c;
+      } catch (e) {
+        /* 壊れた設定は無視 */
+      }
+    }
+    return adapters.loadBundledClientConfig();
+  }
+
+  async function init() {
+    client = await resolveClient();
+    if (client) {
+      ref.clientId.value = client.clientId || "";
+      ref.clientSecret.value = client.clientSecret || "";
+    }
+    store = new AccountStore({
+      fetch: fetchImpl,
+      storage: adapters.localStorageAdapter,
+      secureStorage: adapters.secureStorageAdapter,
+      client: client || { clientId: "", clientSecret: "" },
+    });
+    if (!client) {
+      show(ref.settings, true);
+      setError("YouTube連携の設定がありません。「設定」にクライアントIDを入力してください。");
+    }
+    if (options.getDefaultTitle) {
+      try {
+        ref.title.placeholder = (await options.getDefaultTitle()) || "";
+      } catch (e) {
+        /* タイトル取得失敗は無視 */
+      }
+    }
+    await renderAccounts();
+    await renderHistory();
+  }
+
+  async function renderAccounts() {
+    const accounts = await store.list();
+    const selected = await store.getSelectedId();
+    ref.accountSelect.innerHTML = accounts.length
+      ? accounts
+          .map(
+            (a) =>
+              `<option value="${escapeHtml(a.channelId)}"${a.channelId === selected ? " selected" : ""}>${escapeHtml(a.title)}</option>`
+          )
+          .join("")
+      : `<option value="">（アカウント未追加）</option>`;
+    ref.accountSelect.disabled = !accounts.length;
+    ref.removeAccount.disabled = !accounts.length;
+    updateUploadButton();
+  }
+
+  function updateUploadButton() {
+    ref.upload.disabled = busy || !ref.accountSelect.value || !client;
+  }
+
+  async function renderHistory() {
+    const raw = await adapters.localStorageAdapter.get(KEY_HISTORY);
+    let items = [];
+    try {
+      items = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      items = [];
+    }
+    ref.historyList.innerHTML = items
+      .map(
+        (h) =>
+          `<div class="ytsend-history-item" data-url="${escapeHtml(h.url)}"><span class="ytsend-history-title">${escapeHtml(h.title)}</span><span class="ytsend-history-url">${escapeHtml(h.url)}</span></div>`
+      )
+      .join("");
+    show(ref.historyBox, items.length > 0);
+  }
+
+  async function pushHistory(result) {
+    const raw = await adapters.localStorageAdapter.get(KEY_HISTORY);
+    let items = [];
+    try {
+      items = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      items = [];
+    }
+    items.unshift({ title: result.title, url: result.url, at: new Date().toISOString() });
+    await adapters.localStorageAdapter.set(KEY_HISTORY, JSON.stringify(items.slice(0, HISTORY_LIMIT)));
+    await renderHistory();
+  }
+
+  // --- アカウント追加（デバイスフロー） ---
+  async function startConnect() {
+    if (!client) {
+      show(ref.settings, true);
+      setError("先に「設定」でクライアントIDを保存してください。");
+      return;
+    }
+    setError("");
+    const abort = { aborted: false };
+    connectAbort = abort;
+    ref.addAccount.disabled = true;
+    try {
+      const code = await requestDeviceCode({ fetch: fetchImpl, clientId: client.clientId });
+      verificationUrl = code.verificationUrl;
+      ref.userCode.textContent = code.userCode;
+      ref.connectStatus.textContent = "許可されるのを待っています…";
+      show(ref.connect, true);
+      // コードは自動でコピーしておく（ページで貼り付けるだけで済む）
+      await adapters.copyText(code.userCode);
+      await adapters.openExternal(verificationUrl).catch(() => {});
+      const token = await pollForToken({
+        fetch: fetchImpl,
+        clientId: client.clientId,
+        clientSecret: client.clientSecret,
+        deviceCode: code.deviceCode,
+        interval: code.interval,
+        expiresIn: code.expiresIn,
+        signal: abort,
+      });
+      ref.connectStatus.textContent = "チャンネル情報を取得しています…";
+      const account = await store.addFromToken(token);
+      show(ref.connect, false);
+      await renderAccounts();
+      ref.accountSelect.value = account.channelId;
+    } catch (e) {
+      show(ref.connect, false);
+      if (e.code !== "cancelled") setError(e.message);
+    } finally {
+      if (connectAbort === abort) connectAbort = null;
+      ref.addAccount.disabled = false;
+    }
+  }
+
+  // --- ワンボタンアップロード ---
+  async function runUpload() {
+    const channelId = ref.accountSelect.value;
+    if (!channelId || busy) return;
+    setError("");
+    show(ref.result, false);
+    busy = true;
+    updateUploadButton();
+    const abort = { aborted: false };
+    uploadAbort = abort;
+    try {
+      let file = options.getVideoFile ? await options.getVideoFile() : null;
+      if (typeof file === "string") file = await adapters.fileSourceFromPath(file);
+      if (!file) file = await adapters.pickVideoFile();
+      if (!file) return;
+
+      const title = ref.title.value.trim() || ref.title.placeholder || "";
+      show(ref.progressBox, true);
+      ref.progressFill.style.width = "0%";
+      ref.progressText.textContent = "アップロードを開始しています…";
+
+      const result = await uploadUnlisted({
+        fetch: fetchImpl,
+        getAccessToken: (force) => store.getAccessToken(channelId, { forceRefresh: force }),
+        file,
+        metadata: { title, fileName: file.name },
+        signal: abort,
+        onProgress: ({ sent, total, ratio }) => {
+          const pct = Math.floor(ratio * 100);
+          ref.progressFill.style.width = pct + "%";
+          ref.progressText.textContent = `アップロード中… ${pct}%（${formatBytes(sent)} / ${formatBytes(total)}）`;
+        },
+      });
+
+      const copied = await adapters.copyText(result.url);
+      ref.resultUrl.value = result.url;
+      ref.resultLabel.textContent = copied ? "リンクを発行しました（コピー済み）" : "リンクを発行しました";
+      ref.resultWarn.textContent = result.warning || "";
+      show(ref.resultWarn, !!result.warning);
+      show(ref.result, true);
+      await pushHistory(result);
+      if (options.onUploaded) options.onUploaded(result);
+    } catch (e) {
+      if (e.code !== "cancelled") setError(e.message);
+    } finally {
+      show(ref.progressBox, false);
+      busy = false;
+      if (uploadAbort === abort) uploadAbort = null;
+      updateUploadButton();
+    }
+  }
+
+  // --- イベント ---
+  ref.settingsToggle.addEventListener("click", () => show(ref.settings, ref.settings.hasAttribute("hidden")));
+  ref.saveClient.addEventListener("click", async () => {
+    const clientId = ref.clientId.value.trim();
+    const clientSecret = ref.clientSecret.value.trim();
+    if (!clientId) {
+      setError("クライアントIDを入力してください。");
+      return;
+    }
+    client = { clientId, clientSecret };
+    store.client = client;
+    await adapters.localStorageAdapter.set(KEY_CLIENT, JSON.stringify(client));
+    show(ref.settings, false);
+    setError("");
+    updateUploadButton();
+  });
+  ref.accountSelect.addEventListener("change", async () => {
+    if (ref.accountSelect.value) await store.select(ref.accountSelect.value);
+    updateUploadButton();
+  });
+  ref.addAccount.addEventListener("click", startConnect);
+  ref.removeAccount.addEventListener("click", async () => {
+    const id = ref.accountSelect.value;
+    if (!id) return;
+    await store.remove(id);
+    await renderAccounts();
+  });
+  ref.openVerify.addEventListener("click", () => verificationUrl && adapters.openExternal(verificationUrl));
+  ref.copyCode.addEventListener("click", () => adapters.copyText(ref.userCode.textContent));
+  ref.cancelConnect.addEventListener("click", () => {
+    if (connectAbort) connectAbort.aborted = true;
+    show(ref.connect, false);
+  });
+  ref.upload.addEventListener("click", runUpload);
+  ref.cancelUpload.addEventListener("click", () => {
+    if (uploadAbort) uploadAbort.aborted = true;
+  });
+  ref.copyUrl.addEventListener("click", () => adapters.copyText(ref.resultUrl.value));
+  ref.openUrl.addEventListener("click", () => ref.resultUrl.value && adapters.openExternal(ref.resultUrl.value));
+  ref.historyList.addEventListener("click", (ev) => {
+    let el = ev.target;
+    while (el && el !== ref.historyList && !(el.getAttribute && el.getAttribute("data-url"))) el = el.parentNode;
+    if (!el || el === ref.historyList) return;
+    adapters.copyText(el.getAttribute("data-url"));
+  });
+
+  const ready = init().catch((e) => setError(e.message));
+  return {
+    ready,
+    upload: runUpload,
+    refresh: renderAccounts,
+  };
+}
+
+module.exports = { mountYouTubeSend };
+
+},
+"./fake-google": function (module, exports, require) {
+"use strict";
+
+// テスト用の偽 Google OAuth / YouTube API。fetch と同じ形で呼べる。
+
+function memoryStorage(initial = {}) {
+  const data = Object.assign({}, initial);
+  return {
+    data,
+    async get(k) {
+      return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null;
+    },
+    async set(k, v) {
+      data[k] = v;
+    },
+    async remove(k) {
+      delete data[k];
+    },
+  };
+}
+
+function response(status, body, headers = {}) {
+  const lower = {};
+  Object.keys(headers).forEach((k) => (lower[k.toLowerCase()] = headers[k]));
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: (k) => (lower[k.toLowerCase()] === undefined ? null : lower[k.toLowerCase()]) },
+    async json() {
+      if (body === undefined) throw new Error("no body");
+      return body;
+    },
+  };
+}
+
+function parseForm(body) {
+  const out = {};
+  String(body || "")
+    .split("&")
+    .filter(Boolean)
+    .forEach((pair) => {
+      const [k, v] = pair.split("=");
+      out[decodeURIComponent(k)] = decodeURIComponent(v || "");
+    });
+  return out;
+}
+
+function createFakeGoogle(opts = {}) {
+  const state = {
+    pendingPolls: opts.pendingPolls ?? 1,
+    privacyStatus: opts.privacyStatus || "unlisted",
+    received: 0,
+    total: null,
+    metadata: null,
+    calls: [],
+    failNextChunks: opts.failNextChunks || 0, // 5xx を返す回数
+    expireAccessOnce: !!opts.expireAccessOnce,
+    validAccess: new Set(["access-1"]),
+    refreshCount: 0,
+    revoked: [],
+    chunkSizes: [],
+  };
+
+  async function fetch(url, init = {}) {
+    const method = init.method || "GET";
+    const headers = init.headers || {};
+    state.calls.push({ url, method, headers });
+    const auth = headers.Authorization || "";
+    const token = auth.replace(/^Bearer /, "");
+
+    if (url === "https://oauth2.googleapis.com/device/code") {
+      return response(200, {
+        device_code: "dev-123",
+        user_code: "ABCD-EFGH",
+        verification_url: "https://www.google.com/device",
+        expires_in: 1800,
+        interval: opts.interval || 5,
+      });
+    }
+    if (url === "https://oauth2.googleapis.com/token") {
+      const form = parseForm(init.body);
+      if (form.grant_type === "urn:ietf:params:oauth:grant-type:device_code") {
+        if (opts.deny) return response(428, { error: "access_denied" });
+        if (state.pendingPolls > 0) {
+          state.pendingPolls -= 1;
+          return response(428, { error: "authorization_pending" });
+        }
+        return response(200, { access_token: "access-1", refresh_token: "refresh-1", expires_in: 3599 });
+      }
+      if (form.grant_type === "refresh_token") {
+        if (opts.refreshInvalid) return response(400, { error: "invalid_grant" });
+        state.refreshCount += 1;
+        const next = "access-" + (state.refreshCount + 1);
+        state.validAccess.add(next);
+        return response(200, { access_token: next, expires_in: 3599 });
+      }
+    }
+    if (url === "https://oauth2.googleapis.com/revoke") {
+      state.revoked.push(parseForm(init.body).token);
+      return response(200, {});
+    }
+    if (url.startsWith("https://www.googleapis.com/youtube/v3/channels")) {
+      if (!state.validAccess.has(token)) return response(401, { error: { message: "Invalid Credentials" } });
+      return response(200, {
+        items: [{ id: "UC_test", snippet: { title: opts.channelTitle || "テストチャンネル", thumbnails: { default: { url: "https://yt3/x.jpg" } } } }],
+      });
+    }
+    if (url.startsWith("https://www.googleapis.com/upload/youtube/v3/videos") && method === "POST") {
+      if (!state.validAccess.has(token)) return response(401, { error: { message: "Invalid Credentials" } });
+      state.total = Number(headers["X-Upload-Content-Length"]);
+      state.metadata = JSON.parse(init.body);
+      if (opts.quotaExceeded) {
+        return response(403, { error: { message: "quota", errors: [{ reason: "quotaExceeded" }] } });
+      }
+      return response(200, undefined, { Location: "https://www.googleapis.com/upload/session/xyz" });
+    }
+    if (url === "https://www.googleapis.com/upload/session/xyz" && method === "PUT") {
+      if (state.expireAccessOnce && state.received > 0) {
+        state.expireAccessOnce = false;
+        state.validAccess.delete(token);
+      }
+      if (!state.validAccess.has(token)) return response(401, { error: { message: "Invalid Credentials" } });
+      const range = headers["Content-Range"];
+      const rangeHeader = () => (state.received > 0 ? { Range: "bytes=0-" + (state.received - 1) } : {});
+      if (/^bytes \*\//.test(range)) {
+        if (state.received >= state.total) return done();
+        return response(308, undefined, rangeHeader());
+      }
+      const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      if (state.failNextChunks > 0) {
+        // 半分だけ受け取った状態で落ちたことにする
+        state.failNextChunks -= 1;
+        state.received = start + Math.floor((end - start + 1) / 2 / 262144) * 262144;
+        return response(503, {});
+      }
+      if (start !== state.received) return response(400, { error: { message: "bad offset " + start + " vs " + state.received } });
+      const bytes = init.body.byteLength;
+      if (bytes !== end - start + 1) return response(400, { error: { message: "length mismatch" } });
+      state.chunkSizes.push(bytes);
+      state.received = end + 1;
+      if (state.received >= state.total) return done();
+      return response(308, undefined, rangeHeader());
+    }
+    return response(404, { error: { message: "unknown " + method + " " + url } });
+
+    function done() {
+      return response(200, {
+        id: opts.videoId || "vid_abc123",
+        snippet: state.metadata.snippet,
+        status: { privacyStatus: state.privacyStatus, uploadStatus: "uploaded" },
+      });
+    }
+  }
+
+  return { fetch, state };
+}
+
+function memoryFile(size, name = "書き出し.mp4") {
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = i % 251;
+  return {
+    name,
+    size,
+    reads: [],
+    async readChunk(start, end) {
+      this.reads.push([start, end]);
+      return bytes.slice(start, end).buffer;
+    },
+  };
+}
+
+module.exports = { createFakeGoogle, memoryStorage, memoryFile, response };
+
+}};
+  var cache = {};
+  function req(id) {
+    if (cache[id]) return cache[id].exports;
+    var m = { exports: {} };
+    cache[id] = m;
+    defs[id](m, m.exports, req);
+    return m.exports;
+  }
+  var fake = req("./fake-google");
+  var google = fake.createFakeGoogle({ pendingPolls: 2, interval: 1, channelTitle: "マイチャンネル", videoId: "Xk3pQ9aLm2E" });
+  var delay = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var slowFetch = async function (url, init) {
+    await delay(init && init.method === "PUT" ? 350 : 120);
+    return google.fetch(url, init);
+  };
+  var secure = fake.memoryStorage();
+  var adapters = {
+    localStorageAdapter: {
+      get: async function (k) { return sessionStorage.getItem(k); },
+      set: async function (k, v) { sessionStorage.setItem(k, v); },
+      remove: async function (k) { sessionStorage.removeItem(k); }
+    },
+    secureStorageAdapter: secure,
+    openExternal: async function (url) { console.log("openExternal", url); },
+    copyText: async function (t) {
+      try { await navigator.clipboard.writeText(t); } catch (e) {}
+      window.__copied = t;
+      return true;
+    },
+    loadBundledClientConfig: async function () { return { clientId: "preview.apps.googleusercontent.com", clientSecret: "preview" }; },
+    pickVideoFile: async function () { return fake.memoryFile(48 * 1024 * 1024, "0924_本編_書き出し.mp4"); },
+    fileSourceFromPath: async function () { return fake.memoryFile(48 * 1024 * 1024, "0924_本編_書き出し.mp4"); }
+  };
+  var send = req("./send-tab-youtube");
+  window.__ui = send.mountYouTubeSend(document.getElementById("send-youtube"), {
+    adapters: adapters,
+    fetch: slowFetch,
+    getVideoFile: async function () { return "/Users/you/Movies/0924_本編_書き出し.mp4"; },
+    getDefaultTitle: async function () { return "0924_本編"; }
+  });
+})();
+</script>
+</body>
+</html>
