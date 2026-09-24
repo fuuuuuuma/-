@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{APP_NAME}} 導入ガイド</title>
+<style>
+  :root {
+    --bg: #f6f6f3;
+    --surface: #ffffff;
+    --surface-2: #f0f0ec;
+    --text: #1c1c1e;
+    --muted: #66666d;
+    --line: #e2e2dc;
+    --accent: #2f5fd0;
+    --accent-soft: #e8eefc;
+    --yt: #e0002a;
+    --ok: #1d8a4e;
+    --warn-bg: #fff6e0;
+    --warn-line: #f0d48a;
+    --code-bg: #1f2023;
+    --code-text: #f2f2f2;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #131315;
+      --surface: #1c1c1f;
+      --surface-2: #242428;
+      --text: #ececef;
+      --muted: #a0a0a8;
+      --line: #313136;
+      --accent: #7ea2ff;
+      --accent-soft: #1f2a44;
+      --yt: #ff4d6a;
+      --ok: #5fd08f;
+      --warn-bg: #2e2716;
+      --warn-line: #6b5520;
+      --code-bg: #0e0e10;
+      --code-text: #f2f2f2;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #131315; --surface: #1c1c1f; --surface-2: #242428; --text: #ececef; --muted: #a0a0a8; --line: #313136;
+    --accent: #7ea2ff; --accent-soft: #1f2a44; --yt: #ff4d6a; --ok: #5fd08f; --warn-bg: #2e2716; --warn-line: #6b5520;
+    --code-bg: #0e0e10; --code-text: #f2f2f2; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Segoe UI", sans-serif;
+    font-size: 16px; line-height: 1.8; -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 16px 64px; }
+  header { padding: 48px 0 28px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .02em; }
+  h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.3; margin: 12px 0 8px; letter-spacing: -.01em; }
+  .lead { color: var(--muted); margin: 0; }
+  .flow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 28px 0 8px; padding: 0; list-style: none; }
+  .flow li { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .flow b { display: block; font-size: 15px; }
+  .flow span { color: var(--muted); font-size: 13px; }
+  .flow .n { color: var(--accent); font-weight: 800; font-size: 13px; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0 0; }
+  nav.toc a { font-size: 14px; color: var(--text); text-decoration: none; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  section { margin-top: 44px; }
+  h2 { font-size: 24px; margin: 0 0 6px; scroll-margin-top: 16px; }
+  h2 small { font-size: 14px; color: var(--muted); font-weight: 500; margin-left: 8px; }
+  h3 { font-size: 17px; margin: 28px 0 8px; }
+  p { margin: 8px 0; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 8px 20px; margin-top: 14px; }
+  ol.steps { list-style: none; counter-reset: s; margin: 0; padding: 0; }
+  ol.steps > li { counter-increment: s; position: relative; padding: 14px 0 14px 44px; border-top: 1px solid var(--line); }
+  ol.steps > li:first-child { border-top: 0; }
+  ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: 14px; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 800; font-size: 14px; display: flex; align-items: center; justify-content: center; line-height: 1; }
+  ol.steps > li b:first-child { display: block; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .ui { display: inline-block; padding: 0 6px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--line); font-size: .92em; font-weight: 600; white-space: nowrap; }
+  .ui.yt { background: var(--yt); border-color: var(--yt); color: #fff; }
+  kbd { font-family: inherit; font-size: .85em; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); border-bottom-width: 2px; background: var(--surface); }
+  code.file { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: .9em; padding: 1px 5px; border-radius: 5px; background: var(--surface-2); word-break: break-all; }
+  .cmd { position: relative; margin: 10px 0; background: var(--code-bg); color: var(--code-text); border-radius: 10px; padding: 14px 16px; padding-right: 88px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
+  .cmd button { position: absolute; top: 10px; right: 10px; font: inherit; font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; font-size: 12px; color: #fff; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  .cmd button:hover { background: rgba(255,255,255,.24); }
+  .note { margin: 14px 0; padding: 12px 16px; border-radius: 10px; background: var(--warn-bg); border: 1px solid var(--warn-line); font-size: 15px; }
+  .note b { display: block; }
+  .shot { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+  .shot figure { margin: 14px 0 0; }
+  .shot img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: #232323; display: block; }
+  .shot figcaption { font-size: 12px; color: var(--muted); margin-top: 6px; text-align: center; }
+  details { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 18px; margin-top: 10px; }
+  details[open] { padding-bottom: 12px; }
+  summary { cursor: pointer; padding: 14px 0; font-weight: 700; list-style: none; position: relative; padding-right: 28px; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "+"; position: absolute; right: 0; top: 12px; font-size: 20px; color: var(--muted); font-weight: 400; }
+  details[open] summary::after { content: "−"; }
+  ul.files { list-style: none; padding: 0; margin: 8px 0; }
+  ul.files li { padding: 6px 0; border-top: 1px solid var(--line); }
+  ul.files li:first-child { border-top: 0; }
+  footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  @media (max-width: 720px) {
+    header { padding-top: 32px; }
+    .flow { grid-template-columns: 1fr; }
+    .shot { grid-template-columns: 1fr; }
+    .shot figure { max-width: 320px; }
+    .card { padding: 4px 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="badge">{{OS_LABEL}} 用</span>
+    <h1>{{APP_NAME}} 導入ガイド</h1>
+    <p class="lead">Premiere Pro に {{APP_NAME}} を入れて、「送る」タブから YouTube に限定公開でアップロードできるようにするまでの手順です。</p>
+    <ol class="flow">
+      <li><span class="n">STEP 1</span><b>インストール</b><span>.ccx をダブルクリック</span></li>
+      <li><span class="n">STEP 2</span><b>YouTube をつなぐ</b><span>最初の1回だけ</span></li>
+      <li><span class="n">STEP 3</span><b>ボタン1つで共有</b><span>限定公開リンクが自動でコピー</span></li>
+    </ol>
+    <nav class="toc" aria-label="目次">
+      <a href="#need">用意するもの</a>
+      <a href="#install">インストール</a>
+      <a href="#connect">YouTube をつなぐ</a>
+      <a href="#use">使い方</a>
+      <a href="#faq">困ったとき</a>
+      <a href="#remove">アンインストール</a>
+    </nav>
+  </header>
+
+  <section id="need">
+    <h2>用意するもの</h2>
+    <div class="card">
+      <ul class="files">
+        <li><b>Premiere Pro</b>（UXP プラグインに対応したバージョン。最新版にしておくと確実です）</li>
+        <li><b>Creative Cloud デスクトップアプリ</b>（Premiere Pro を入れたときに一緒に入っています）</li>
+        <li><b>YouTube チャンネルがある Google アカウント</b></li>
+      </ul>
+    </div>
+    <h3>このフォルダの中身</h3>
+    <div class="card">
+      <ul class="files">
+        <li><code class="file">導入ガイド.html</code> … このページ</li>
+        <li><code class="file">{{CCX_FILE}}</code> … {{APP_NAME}} 本体（Premiere Pro のプラグイン）</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>インストール<small>5分くらい</small></h2>
+    <div class="card">
+      <ol class="steps">
+<!--IF:mac-->
+        <li><b>zip を開く</b>受け取った <code class="file">{{PACKAGE_FOLDER}}.zip</code> をダブルクリックすると、同じ場所に <code class="file">{{PACKAGE_FOLDER}}</code> フォルダができます。</li>
+        <li><b>Premiere Pro を終了する</b>開いている場合は <kbd>⌘</kbd> + <kbd>Q</kbd> で終了しておきます。</li>
+<!--/IF:mac-->
+<!--IF:win-->
+        <li><b>zip を展開する</b>受け取った <code class="file">{{PACKAGE_FOLDER}}.zip</code> を右クリック →<span class="ui">すべて展開</span>→<span class="ui">展開</span>。<br><span class="muted">zip をダブルクリックして中を見ただけの状態だとインストールできません。必ず展開してください。</span></li>
+        <li><b>Premiere Pro を終了する</b>開いている場合は終了しておきます。</li>
+<!--/IF:win-->
+        <li><b><code class="file">{{CCX_FILE}}</code> をダブルクリック</b>Creative Cloud の確認画面が出たら<span class="ui">インストール</span>（または<span class="ui">OK</span>）を押します。「インストールが完了しました」と出れば成功です。<br><span class="muted">Adobe のマーケットプレイス以外から入手したプラグインであることの確認が出ることがありますが、そのまま進めて問題ありません。</span></li>
+        <li><b>Premiere Pro を起動してパネルを開く</b>メニューの<span class="ui">ウィンドウ</span>→<span class="ui">UXP プラグイン</span>→<span class="ui">{{APP_NAME}}</span>。<br><span class="muted">見つからないときは<span class="ui">ウィンドウ</span>メニューの中から {{APP_NAME}} を探してください。パネルはドラッグして好きな場所にドッキングできます。</span></li>
+      </ol>
+    </div>
+
+    <details>
+      <summary>ダブルクリックしても何も起きない / インストールに失敗する場合</summary>
+<!--IF:mac-->
+      <p>「ターミナル」（アプリケーション → ユーティリティ）を開き、下のコマンドを貼り付けます。<b>最後に半角スペースが入った状態のまま</b>、<code class="file">{{CCX_FILE}}</code> をターミナルのウィンドウにドラッグ＆ドロップして <kbd>return</kbd> を押してください。</p>
+      <div class="cmd"><button type="button" data-copy>コピー</button><span>"/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent" --install </span></div>
+<!--/IF:mac-->
+<!--IF:win-->
+      <p>スタートメニューで「PowerShell」を検索して開き、下のコマンドを貼り付けます（右クリックで貼り付け）。<b>最後に半角スペースが入った状態のまま</b>、<code class="file">{{CCX_FILE}}</code> を PowerShell のウィンドウにドラッグ＆ドロップして <kbd>Enter</kbd> を押してください。</p>
+      <div class="cmd"><button type="button" data-copy>コピー</button><span>&amp; "C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" /install </span></div>
+<!--/IF:win-->
+      <p class="muted">「Installation Successful」と表示されれば成功です。このツールは Creative Cloud デスクトップアプリ（バージョン 5.5 以降）に含まれています。見つからないと言われたら、Creative Cloud デスクトップアプリを最新版にしてからもう一度お試しください。</p>
+    </details>
+  </section>
+
+  <section id="connect">
+    <h2>YouTube をつなぐ<small>最初の1回だけ</small></h2>
+    <p>アップロード先の YouTube チャンネルを {{APP_NAME}} に登録します。パスワードを {{APP_NAME}} に入力することはありません（Google の画面で許可するだけです）。</p>
+<!--IF:noclient-->
+    <div class="note"><b>先に「設定」が必要です</b>{{APP_NAME}} の<span class="ui">送る</span>タブ →「YouTube 限定公開」欄の<span class="ui">設定</span>を押し、配布者から受け取った<b>クライアントID</b>と<b>クライアントシークレット</b>を入力して<span class="ui">保存</span>してください。</div>
+<!--/IF:noclient-->
+    <div class="card">
+      <ol class="steps">
+        <li><b>「送る」タブを開く</b>{{APP_NAME}} パネルの<span class="ui">送る</span>タブにある「YouTube 限定公開」欄を使います。</li>
+        <li><b><span class="ui">＋ 追加</span>を押す</b>ブラウザで Google のページ（google.com/device）が開きます。パネルには 8 文字のコードが表示され、<b>自動でコピーされています</b>。<br><span class="muted">ブラウザが開かないときは、パネルの<span class="ui">Googleを開く</span>を押してください。</span></li>
+        <li><b>コードを貼り付けて<span class="ui">次へ</span></b><!--IF:mac--><kbd>⌘</kbd> + <kbd>V</kbd><!--/IF:mac--><!--IF:win--><kbd>Ctrl</kbd> + <kbd>V</kbd><!--/IF:win--> で貼り付けられます。</li>
+        <li><b>アカウントとチャンネルを選んで許可</b>アップロードしたいチャンネルの Google アカウントを選び、<span class="ui">許可</span>（または<span class="ui">続行</span>）を押します。</li>
+        <li><b>Premiere Pro に戻る</b>「アップロード先アカウント」にチャンネル名が出ていれば完了です。複数のチャンネルを使う場合は、同じ手順でいくつでも追加できます。</li>
+      </ol>
+    </div>
+    <div class="note"><b>「このアプリは Google で確認されていません」と出たら</b>{{APP_NAME}} は一般公開していない社内・チーム向けツールのため、この表示が出ることがあります。左下の<span class="ui">詳細</span>→<span class="ui">（アプリ名）（安全ではないページ）に移動</span>で先に進めます。</div>
+  </section>
+
+  <section id="use">
+    <h2>使い方<small>毎回</small></h2>
+    <div class="shot">
+      <div class="card">
+        <ol class="steps">
+          <li><b>アップロード先アカウントを選ぶ</b>一度選べば次回からも覚えています。</li>
+          <li><b>タイトルを確認する</b>空欄のままなら自動で付きます（シーケンス名や動画ファイル名）。</li>
+          <li><b><span class="ui yt">YouTubeに限定公開でアップロード</span>を押す</b>書き出した動画が自動でアップロードされます。動画が見つからないときは、ファイルを選ぶ画面が出ます。</li>
+          <li><b>リンクを貼り付けて共有</b>終わると <code class="file">https://youtu.be/…</code> のリンクが発行され、<b>自動でコピー</b>されます。そのままチャットやメールに<!--IF:mac--> <kbd>⌘</kbd> + <kbd>V</kbd><!--/IF:mac--><!--IF:win--> <kbd>Ctrl</kbd> + <kbd>V</kbd><!--/IF:win--> で貼り付けてください。</li>
+        </ol>
+      </div>
+      <figure>
+        <img src="{{SEND_TAB_IMAGE_RAW}}" alt="送るタブの YouTube 限定公開欄。アップロード後にリンクが表示されている">
+        <figcaption>アップロードが終わった状態</figcaption>
+      </figure>
+    </div>
+    <p class="muted">限定公開の動画は、リンクを知っている人だけが見られます（検索やチャンネルページには出ません）。アップロード直後は高画質版の処理に数分かかることがあります。最近アップロードした5本のリンクはパネル下の「最近のアップロード」から再コピーできます。</p>
+  </section>
+
+  <section id="faq">
+    <h2>困ったとき</h2>
+    <details>
+      <summary>「アクセスをブロック: このアプリは Google の審査プロセスを完了していません」と出る</summary>
+      <p>あなたの Google アカウントが、配布者の Google Cloud 側でテストユーザーに登録されていません。使いたい Google アカウントのメールアドレスを配布者に伝えて、登録してもらってください。</p>
+    </details>
+    <details>
+      <summary>「限定公開ではなく private になりました」と警告が出た / 動画が非公開になっている</summary>
+      <p>配布者の Google Cloud プロジェクトが、YouTube API の審査をまだ通っていないときに起こります（審査前のプロジェクトからアップロードした動画は、YouTube が自動で非公開にします）。配布者に連絡してください。</p>
+      <p class="muted">急ぎのときは YouTube Studio でその動画を開き、公開設定を「限定公開」に変えれば共有できる場合があります（ロックされて変更できないこともあります）。</p>
+    </details>
+    <details>
+      <summary>「ログインの有効期限が切れました」と出る / 1週間ほどで再ログインを求められる</summary>
+      <p>いったん<span class="ui">解除</span>してから<span class="ui">＋ 追加</span>でつなぎ直してください。毎週のように起きる場合は、配布者側の設定（公開ステータスが「テスト」のまま）が原因なので配布者に伝えてください。</p>
+    </details>
+    <details>
+      <summary>「本日のAPI利用上限に達しました」「アップロード上限に達しました」と出る</summary>
+      <p>1日にアップロードできる本数の上限に達しています。時間をおいて（日本時間の夕方以降にリセットされます）もう一度お試しください。</p>
+    </details>
+    <details>
+      <summary>アップロードが途中で止まる・失敗する</summary>
+      <p>通信が一時的に切れた程度なら自動で続きから再開します。それでも失敗した場合は、ネットワークを確認してもう一度ボタンを押してください。スリープや Premiere Pro の終了で中断した場合は、最初からやり直しになります。</p>
+    </details>
+    <details>
+      <summary>別のチャンネルにアップロードしたい / アカウントを外したい</summary>
+      <p>「アップロード先アカウント」のプルダウンで切り替えられます。使わなくなったアカウントは選んで<span class="ui">解除</span>を押すと、{{APP_NAME}} からログイン情報が消え、Google 側の許可も取り消されます。</p>
+    </details>
+    <details>
+      <summary>パネルが「ウィンドウ」メニューに出てこない</summary>
+      <p>Premiere Pro を完全に終了してから起動し直してください。それでも出ない場合は Premiere Pro を最新版にアップデートし、「インストール」の手順をもう一度行ってください。</p>
+    </details>
+  </section>
+
+  <section id="remove">
+    <h2>アンインストール</h2>
+    <p>Creative Cloud デスクトップアプリのプラグイン管理画面（<span class="ui">プラグインを管理</span>）で {{APP_NAME}} の「…」メニューから<span class="ui">アンインストール</span>を選びます。</p>
+    <p class="muted">コマンドで行う場合は、インストールで使ったコマンドの <!--IF:mac--><code class="file">--install</code> を <code class="file">--remove "{{APP_NAME}}"</code><!--/IF:mac--><!--IF:win--><code class="file">/install</code> を <code class="file">/remove "{{APP_NAME}}"</code><!--/IF:win--> に変えて実行します。</p>
+  </section>
+
+  <footer>{{APP_NAME}}{{VERSION}} ・ {{OS_LABEL}} 用 ・ 作成日 {{BUILD_DATE}}</footer>
+</div>
+<script>
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.nextElementSibling.textContent;
+      var done = function () {
+        btn.textContent = "コピーしました";
+        setTimeout(function () { btn.textContent = "コピー"; }, 1600);
+      };
+      var fallback = function () {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); done(); } catch (e) {}
+        document.body.removeChild(ta);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, fallback);
+      } else {
+        fallback();
+      }
+    });
+  });
+</script>
+</body>
+</html>

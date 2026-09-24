@@ -1,0 +1,10 @@
+{
+  "name": "cut-srt-youtube",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cut&SRT 送るタブ用 YouTube 限定公開アップロード",
+  "license": "UNLICENSED",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
